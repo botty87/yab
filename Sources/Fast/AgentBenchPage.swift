@@ -371,7 +371,8 @@ extension Bench {
             case .clear: break
             // Something of the top page's over it: by script, on the
             // element itself (AgentPage.landing).
-            case .covered: act(["action": "script"]) { said in answer(said) }; return
+            // A question its click opens (confirm) is the answer.
+            case .covered: AgentPage.scriptClick(tab, { act(["action": "script"], $0) }, asked: answer, done: answer); return
             case .asked(let question): answer(question); return
             }
             // A real click, then a look to see it landed. A page that
@@ -618,7 +619,10 @@ extension Bench {
                     AgentPage.lands(tab, ref: ref, at: at) { landing in
                         switch landing {
                         case .clear: _ = AgentPage.click(tab.page, x: at.x, y: at.y); then()
-                        case .covered: AgentPage.run(tab, AgentPage.act, ["action": "script", "ref": ref, "text": "", "value": "", "dy": 0], frame: frame) { _ in then() }
+                        case .covered:
+                            AgentPage.scriptClick(tab, { AgentPage.run(tab, AgentPage.act, ["action": "script", "ref": ref, "text": "", "value": "", "dy": 0], frame: frame, $0) },
+                                                  // The click went out: its offer stays, as after a real click.
+                                                  asked: { question in reply(question) }, done: { _ in then() })
                         case .asked(let question): tab.uploading = nil; reply(question)
                         }
                     }
@@ -743,9 +747,11 @@ extension Bench {
                 switch landing {
                 case .clear: _ = AgentPage.click(tab.page, x: x, y: y); answer(["ok": true, "before": before])
                 case .covered:
-                    AgentPage.run(tab, AgentPage.act, ["action": "script", "ref": ref, "text": "", "value": "", "dy": 0]) { _ in
-                        answer(["ok": true, "before": before])
-                    }
+                    AgentPage.scriptClick(tab, { AgentPage.run(tab, AgentPage.act, ["action": "script", "ref": ref, "text": "", "value": "", "dy": 0], $0) },
+                                          // The click went out: a download it starts once
+                                          // the question is answered is still the agent's.
+                                          asked: { question in answer(question) },
+                                          done: { _ in answer(["ok": true, "before": before]) })
                 case .asked(let question):
                     AgentFiles.shared.expecting[tab.id] = previousExpectation
                     answer(question)

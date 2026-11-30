@@ -213,6 +213,108 @@ struct AgentSecretsExtensionFrameTests {
         guard case .clear = landing else { Issue.record("expected a real click, got \(landing)"); return }
     }
 
+    /// The extension's window opens after the bench's own check let an
+    /// agent's script through, while the guard is armed: eval's own check
+    /// before the script runs refuses it at sight, so the script, which
+    /// could find that frame and postMessage to it, never runs.
+    @Test func anExtensionFrameThatOpensBetweenArmAndEvalStopsTheScript() async throws {
+        let world = try await Self.world()
+        defer { world.close() }
+        await Self.load(world)
+        let vault = try #require(await Self.vault(world.web))
+        let address = try #require(vault.url?.absoluteString)
+        _ = try await world.web.call("document.getElementById('vault').remove(); return true;", in: .agent)
+        try #require(await Self.closed(world.web))
+        // The bench's check for agent-eval, at sight: nothing open yet.
+        try #require(await AgentSecrets.check(world.web, reach: .sight))
+        let armed = await withCheckedContinuation { go in AgentPage.arm(world.web, on: true) { go.resume(returning: $0) } }
+        try #require(armed)
+        // Meanwhile the password manager opens its window under a field.
+        _ = try await world.web.call("""
+        const frame = document.createElement('iframe');
+        frame.id = 'vault';
+        frame.src = address;
+        document.body.append(frame);
+        return true;
+        """, arguments: ["address": address], in: .agent)
+        _ = try #require(await Self.vault(world.web))
+        let result: Result<Any?, Error> = await withCheckedContinuation { go in
+            AgentPage.eval(world.web, """
+            document.documentElement.dataset.ran = '1';
+            for (const f of document.querySelectorAll('iframe')) f.contentWindow.postMessage('fill', '*');
+            1
+            """) { go.resume(returning: $0) }
+        }
+        guard case .failure(let error) = result else { Issue.record("the script ran with the extension's window open: \(result)"); return }
+        #expect(error is AgentSecrets.Refused)
+        #expect(!error.localizedDescription.contains(Self.secret))
+        let ran = try await world.web.call("return document.documentElement.dataset.ran === '1';", in: .agent) as? Bool
+        #expect(ran == false, "The script must not run before the check")
+    }
+
+    /// An agent's tab, its page's questions held for the agent the way the
+    /// browser holds them (Browser.showPageConfirm).
+    private final class Asks: NSObject, PageEvents {
+        let tab: Tab
+        var finished = false
+        init(_ tab: Tab) { self.tab = tab }
+        func page(_ page: any PageHandle, navigation event: PageNavigationEvent) {
+            if case .finished = event { finished = true }
+        }
+        func page(_ page: any PageHandle, decide response: PageDocumentResponse,
+                  reply: @escaping @MainActor (PagePolicy) -> Void) { reply(.allow) }
+        func page(_ page: any PageHandle, open popup: PagePopup, reply: @escaping @MainActor (UUID?) -> Void) { reply(nil) }
+        func page(_ page: any PageHandle, dialog: PageDialog, reply: @escaping @MainActor (PageDialogReply) -> Void) {
+            AgentPage.hold(tab, AgentPage.Asked(kind: "confirm", message: dialog.message, text: "") { yes, _ in
+                MainActor.assumeIsolated { reply(yes ? .accept(nil) : .cancel) }
+            }) { MainActor.assumeIsolated { reply(.cancel) } }
+        }
+        func page(_ page: any PageHandle, chooseFiles picker: PageFilePicker, reply: @escaping @MainActor ([URL]?) -> Void) { reply(nil) }
+    }
+
+    /// A covered click by ref goes by script (AgentPage.lands), and the
+    /// button it presses asks (confirm), which holds that script until it
+    /// is answered: the question answers the call, the click made, and the
+    /// script's reply after the agent's answer is dropped.
+    @Test(.timeLimit(.minutes(1)))
+    func aQuestionOpenedByACoveredClickByScriptIsTheAnswer() async throws {
+        _ = NSApplication.shared
+        let tab = Tab(bench: true, engine: .webKit)
+        defer { tab.close() }
+        let web = try #require(tab.page.webKit)
+        web.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        let asks = Asks(tab)
+        web.events = asks
+        defer { web.events = nil; AgentPage.asked[ObjectIdentifier(tab)] = nil }
+        web.loadHTMLString("""
+        <button id=go onclick="document.body.dataset.said = String(confirm('Delete the draft?'))">Delete</button>
+        """, baseURL: URL(string: "https://example.test/drafts"))
+        for _ in 0..<300 where !asks.finished { try await Task.sleep(for: .milliseconds(20)) }
+        _ = try await web.call("""
+        globalThis.__yab ||= {};
+        globalThis.__yab.refs = new Map([['e1', document.getElementById('go')]]);
+        return true;
+        """, in: .agent)
+        var replies = 0
+        let out: [String: Any] = await withCheckedContinuation { go in
+            AgentPage.scriptClick(tab, { AgentPage.run(tab, AgentPage.act, ["action": "script", "ref": "e1", "text": "", "value": "", "dy": 0], $0) },
+                                  asked: { go.resume(returning: $0) },
+                                  done: { result in replies += 1; go.resume(returning: ["script": "\(result)"]) })
+        }
+        #expect(out["done"] as? String == "script", "\(out)")
+        #expect((out["dialog"] as? String)?.contains("Delete the draft?") == true, "\(out)")
+        // The agent answers: the page goes on, and the call stays answered once.
+        #expect(AgentPage.answer(tab, accept: true, text: nil))
+        var said: String?
+        for _ in 0..<200 where said != "true" {
+            said = try await web.call("return document.body.dataset.said ?? null;", in: .agent) as? String
+            if said != "true" { try await Task.sleep(for: .milliseconds(25)) }
+        }
+        #expect(said == "true")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(replies == 0)
+    }
+
     /// A ref taken while the extension's window is open, used after it
     /// closes and after a navigation that opens it again.
     @Test func aRefTakenWithTheExtensionFrameOpenGoesStaleAcrossANavigation() async throws {

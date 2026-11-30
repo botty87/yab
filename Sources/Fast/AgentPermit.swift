@@ -1053,10 +1053,12 @@ extension AgentPage {
     /// than one expression is an async function's body, its `return` what
     /// comes back. Anything else runs as a script, as it always has, its
     /// last value what comes back.
+    /// Both checks are at sight: an extension's window that opens after
+    /// the bench's own check would otherwise hear the script's messages.
     static func eval(_ web: any PageHandle, _ js: String, patience: Double = 20, _ done: @escaping @MainActor (Result<Any?, Error>) -> Void) {
         let checked: @MainActor (Result<Any?, Error>) -> Void = { result in
             Task { @MainActor in
-                guard await AgentSecrets.check(web) else { done(.failure(AgentSecrets.Refused(web))); return }
+                guard await AgentSecrets.check(web, reach: .sight) else { done(.failure(AgentSecrets.Refused(web))); return }
                 done(result)
             }
         }
@@ -1069,7 +1071,7 @@ extension AgentPage {
             web.call(guardBody + body, arguments: [:], in: .agentEval) { result in MainActor.assumeIsolated { checked(result) } }
         }
         Task { @MainActor in
-            guard await AgentSecrets.check(web) else { done(.failure(AgentSecrets.Refused(web))); return }
+            guard await AgentSecrets.check(web, reach: .sight) else { done(.failure(AgentSecrets.Refused(web))); return }
             execute()
         }
     }

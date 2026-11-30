@@ -31,8 +31,9 @@ enum AgentSecrets {
     /// The reach of an agent's call through the bench: a saved copy of the
     /// page, keys, a click or typing with no ref, Enter after typing, and a
     /// drag or hover, real pointer moves at a point even by ref, need sight.
-    /// So does eval: its script runs at document reach, but can still find
-    /// the extension's frame element and postMessage to it.
+    /// So does eval, here and in its own checks around the script
+    /// (AgentPage.eval): a script can find the extension's frame element
+    /// and postMessage to it.
     /// A click by ref covered by something falls back to a script click on
     /// the element (AgentPage.act). Screenshots ask for sight themselves
     /// (AgentScreenshot).

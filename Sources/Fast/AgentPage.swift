@@ -216,6 +216,32 @@ enum AgentPage {
         }
     }
 
+    /// A click by script, for a click by ref that `lands` found covered.
+    /// The click runs the page's own handlers, and one that asks something
+    /// (confirm) holds the script until it is answered: then the question
+    /// is the answer, the click made. Whichever comes first answers, once.
+    static func scriptClick<Out>(_ tab: Tab, _ click: (@escaping @MainActor (Out) -> Void) -> Void,
+                                 asked: @escaping @MainActor ([String: Any]) -> Void,
+                                 done: @escaping @MainActor (Out) -> Void) {
+        var settled = false
+        @MainActor func watch(_ n: Int) {
+            guard !settled else { return }
+            if let waiting = AgentSecrets.nativeQuestionReply([tab]) { settled = true; asked(waiting); return }
+            if let question = self.asked[ObjectIdentifier(tab)] {
+                settled = true
+                asked(["done": "script", "dialog": question.said, "url": tab.address?.absoluteString ?? "", "title": tab.title])
+                return
+            }
+            if n < 300 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { watch(n + 1) } }
+        }
+        watch(0)
+        click { out in
+            guard !settled else { return }
+            settled = true
+            done(out)
+        }
+    }
+
     // MARK: - what the page asked
 
     /// alert, confirm and prompt in an agent's own tab: the agent answers
